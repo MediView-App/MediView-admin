@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { api } from "@/lib/api";
 import { Card, SkeletonRows, EmptyState, Badge, Button, PageHeader, ErrorBox } from "@/components/ui";
-import type { AuditLog } from "@/lib/types";
+import type { AuditLog, Page } from "@/lib/types";
 
 // 조치 종류에 따라 톤을 달리해 위험 조치를 한눈에.
 function actionTone(action: string): "success" | "warning" | "danger" | "neutral" | "brand" {
@@ -39,8 +39,9 @@ export default function AuditPage() {
   const [page, setPage] = useState(1);
 
   useEffect(() => {
-    api<AuditLog[]>("/api/admin/audit-logs")
-      .then((rows) => setLogs([...rows].sort((a, b) => (b.createdAt ?? "").localeCompare(a.createdAt ?? ""))))
+    // 서버가 최신순 페이지네이션(첫 100건). 표시용 정렬은 그대로 유지.
+    api<Page<AuditLog>>("/api/admin/audit-logs?size=100")
+      .then((p) => setLogs([...p.content].sort((a, b) => (b.createdAt ?? "").localeCompare(a.createdAt ?? ""))))
       .catch((e) => setError(e.message));
   }, []);
 

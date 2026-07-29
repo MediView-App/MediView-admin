@@ -5,7 +5,7 @@ import { api } from "@/lib/api";
 import { Card, SkeletonRows, EmptyState, Badge, Button, PageHeader, ErrorBox } from "@/components/ui";
 import { ReasonModal } from "@/components/Modal";
 import { useToast } from "@/components/Toast";
-import type { Organization, OrgStatus } from "@/lib/types";
+import type { Organization, OrgStatus, Page } from "@/lib/types";
 
 const statusTone: Record<OrgStatus, "success" | "warning" | "danger" | "neutral"> = {
   APPROVED: "success",
@@ -34,8 +34,8 @@ export default function OrganizationsPage() {
   const [pending, setPending] = useState<Pending | null>(null);
 
   const load = () => {
-    api<Organization[]>("/api/admin/organizations")
-      .then(setOrgs)
+    api<Page<Organization>>("/api/admin/organizations?size=100")
+      .then((p) => setOrgs(p.content))
       .catch((e) => setError(e.message));
   };
   useEffect(load, []);

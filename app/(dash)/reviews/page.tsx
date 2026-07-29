@@ -5,7 +5,7 @@ import { api } from "@/lib/api";
 import { Card, SkeletonRows, EmptyState, Badge, Button, PageHeader, ErrorBox } from "@/components/ui";
 import { ReasonModal } from "@/components/Modal";
 import { useToast } from "@/components/Toast";
-import type { AdminReview } from "@/lib/types";
+import type { AdminReview, Page } from "@/lib/types";
 
 function Stars({ n }: { n: number }) {
   return (
@@ -32,8 +32,8 @@ export default function ReviewsPage() {
   const load = () => {
     setReviews(null);
     setError(null);
-    api<AdminReview[]>("/api/admin/reviews")
-      .then(setReviews)
+    api<Page<AdminReview>>("/api/admin/reviews?size=100")
+      .then((p) => setReviews(p.content))
       .catch((e) => setError(e.message));
   };
   useEffect(load, []);

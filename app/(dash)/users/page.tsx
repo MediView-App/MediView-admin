@@ -1,11 +1,11 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import { Card, SkeletonRows, EmptyState, Badge, Button, PageHeader, ErrorBox } from "@/components/ui";
 import { ReasonModal } from "@/components/Modal";
 import { useToast } from "@/components/Toast";
-import type { AdminUser, UserStatus } from "@/lib/types";
+import type { AdminUser, UserStatus, Page } from "@/lib/types";
 
 const statusTone: Record<UserStatus, "success" | "danger" | "neutral"> = {
   ACTIVE: "success",
@@ -66,32 +66,42 @@ export default function UsersPage() {
     window.history.replaceState(null, "", qs ? `?${qs}` : window.location.pathname);
   }, [role, status, q, page]);
 
-  // role/status 는 서버 필터로(페이로드 축소), 텍스트 검색은 클라이언트로(즉시성).
+  // 검색어 디바운스(입력마다 서버 요청하지 않도록). 확정 시 첫 페이지로.
+  const [debouncedQ, setDebouncedQ] = useState("");
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setDebouncedQ(q.trim());
+      setPage(1);
+    }, 300);
+    return () => clearTimeout(t);
+  }, [q]);
+
+  // 완전 서버 페이지네이션 — role/status/email 필터·페이지를 서버가 처리.
+  const [meta, setMeta] = useState<{ totalPages: number; totalElements: number }>({
+    totalPages: 1,
+    totalElements: 0,
+  });
   const load = useCallback(() => {
     setUsers(null);
     setError(null);
-    const p = new URLSearchParams();
+    const p = new URLSearchParams({ page: String(Math.max(0, page - 1)), size: String(PAGE_SIZE) });
     if (role !== "ALL") p.set("role", role);
     if (status !== "ALL") p.set("status", status);
-    const qs = p.toString();
-    api<AdminUser[]>(`/api/admin/users${qs ? `?${qs}` : ""}`)
-      .then(setUsers)
+    if (debouncedQ) p.set("email", debouncedQ);
+    api<Page<AdminUser>>(`/api/admin/users?${p.toString()}`)
+      .then((res) => {
+        setUsers(res.content);
+        setMeta({ totalPages: Math.max(1, res.totalPages), totalElements: res.totalElements });
+      })
       .catch((e) => setError(e.message));
-  }, [role, status]);
+  }, [role, status, debouncedQ, page]);
   useEffect(() => {
     load();
   }, [load]);
 
-  const filtered = useMemo(() => {
-    const list = users ?? [];
-    const kw = q.trim().toLowerCase();
-    if (!kw) return list;
-    return list.filter((u) => [u.email, u.phone].filter(Boolean).some((v) => String(v).toLowerCase().includes(kw)));
-  }, [users, q]);
-
-  const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+  const pageItems = users ?? [];
+  const totalPages = meta.totalPages;
   const pageClamped = Math.min(page, totalPages);
-  const pageItems = filtered.slice((pageClamped - 1) * PAGE_SIZE, pageClamped * PAGE_SIZE);
 
   const applyStatus = (id: number, updated: AdminUser) =>
     setUsers((prev) => prev?.map((u) => (u.id === id ? updated : u)) ?? null);
@@ -124,9 +134,26 @@ export default function UsersPage() {
     }
   };
 
-  const exportCsv = () => {
+  // 서버 페이지네이션이므로 현재 페이지만 내보내면 오해를 준다.
+  // 필터에 맞는 데이터를 최대치(서버 상한)로 다시 받아 CSV 로 만든다.
+  const exportCsv = async () => {
+    const p = new URLSearchParams({ page: "0", size: "100" });
+    if (role !== "ALL") p.set("role", role);
+    if (status !== "ALL") p.set("status", status);
+    if (debouncedQ) p.set("email", debouncedQ);
+    let data: AdminUser[] = [];
+    try {
+      const res = await api<Page<AdminUser>>(`/api/admin/users?${p.toString()}`);
+      data = res.content;
+      if (res.totalElements > data.length) {
+        toast({ message: `상위 ${data.length}건만 내보냈어요(전체 ${res.totalElements}건).`, tone: "default" });
+      }
+    } catch {
+      toast({ message: "내보내기에 실패했어요.", tone: "danger" });
+      return;
+    }
     const header = ["id", "email", "phone", "role", "status", "createdAt"];
-    const rows = filtered.map((u) => [u.id, u.email, u.phone ?? "", u.role, u.status, u.createdAt ?? ""]);
+    const rows = data.map((u) => [u.id, u.email, u.phone ?? "", u.role, u.status, u.createdAt ?? ""]);
     const csv = [header, ...rows]
       .map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(","))
       .join("\r\n");
@@ -147,7 +174,7 @@ export default function UsersPage() {
         title="사용자 관리"
         subtitle="계정 상태를 관리합니다 (정지 시 세션 회수)"
         right={
-          <Button variant="secondary" size="sm" onClick={exportCsv} disabled={!filtered.length}>
+          <Button variant="secondary" size="sm" onClick={exportCsv} disabled={!pageItems.length}>
             CSV 내보내기
           </Button>
         }
@@ -187,11 +214,8 @@ export default function UsersPage() {
         <div className="ml-auto w-full sm:w-64">
           <input
             value={q}
-            onChange={(e) => {
-              setQ(e.target.value);
-              setPage(1);
-            }}
-            placeholder="이메일·연락처 검색"
+            onChange={(e) => setQ(e.target.value)}
+            placeholder="이메일 검색"
             aria-label="사용자 검색"
             className="h-9 w-full rounded-full border border-line bg-surface px-4 text-[13px] text-content outline-none transition-colors focus:border-brand"
           />
@@ -200,7 +224,7 @@ export default function UsersPage() {
 
       {!users ? (
         <SkeletonRows />
-      ) : filtered.length === 0 ? (
+      ) : pageItems.length === 0 ? (
         <Card className="mt-4">
           <EmptyState title="사용자가 없습니다" hint="검색어나 필터를 바꿔 다시 찾아보세요." />
         </Card>
@@ -244,8 +268,8 @@ export default function UsersPage() {
           {totalPages > 1 ? (
             <div className="mt-4 flex items-center justify-between text-[13px] text-muted">
               <span>
-                {filtered.length}명 중 {(pageClamped - 1) * PAGE_SIZE + 1}–
-                {Math.min(pageClamped * PAGE_SIZE, filtered.length)}
+                총 {meta.totalElements}명 중 {(pageClamped - 1) * PAGE_SIZE + 1}–
+                {(pageClamped - 1) * PAGE_SIZE + pageItems.length}
               </span>
               <div className="flex gap-2">
                 <Button size="sm" variant="secondary" disabled={pageClamped <= 1} onClick={() => setPage((p) => p - 1)}>

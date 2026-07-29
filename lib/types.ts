@@ -1,3 +1,14 @@
+/** 서버 페이지네이션 응답(백엔드 PageResponse<T>). page 는 0-based. */
+export type Page<T> = {
+  content: T[];
+  page: number;
+  size: number;
+  totalElements: number;
+  totalPages: number;
+  first: boolean;
+  last: boolean;
+};
+
 export type LoginResponse = {
   token: string;
   refreshToken: string;

@@ -5,7 +5,7 @@ import { api } from "@/lib/api";
 import { Card, SkeletonRows, EmptyState, Badge, Button, PageHeader, ErrorBox } from "@/components/ui";
 import { Modal, ReasonModal } from "@/components/Modal";
 import { useToast } from "@/components/Toast";
-import type { AdminDoctor, DoctorVerification } from "@/lib/types";
+import type { AdminDoctor, DoctorVerification, Page } from "@/lib/types";
 
 const vTone: Record<DoctorVerification, "success" | "warning" | "danger" | "neutral"> = {
   VERIFIED: "success",
@@ -72,9 +72,11 @@ export default function DoctorsPage() {
   const load = useCallback(() => {
     setDocs(null);
     setError(null);
-    const query = status === "ALL" ? "" : `?status=${status}`;
-    api<AdminDoctor[]>(`/api/admin/organizations/doctors${query}`)
-      .then(setDocs)
+    // 서버 페이지네이션 대응(첫 페이지 최대 100건). 이름·기관 검색은 클라이언트에서 즉시 필터.
+    const params = new URLSearchParams({ size: "100" });
+    if (status !== "ALL") params.set("status", status);
+    api<Page<AdminDoctor>>(`/api/admin/organizations/doctors?${params.toString()}`)
+      .then((p) => setDocs(p.content))
       .catch((e) => setError(e.message));
   }, [status]);
   useEffect(() => {
