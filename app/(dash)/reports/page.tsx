@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { api, API_URL, getToken } from "@/lib/api";
+import { api } from "@/lib/api";
 import { Card, SkeletonRows, EmptyState, Button, PageHeader, ErrorBox, fmtWon } from "@/components/ui";
 import type { PeriodReport, ReportListItem } from "@/lib/types";
 
@@ -36,11 +36,14 @@ export default function ReportsPage() {
   };
 
   const download = async (id: number) => {
-    // 인증 헤더가 필요하므로 fetch 후 blob 다운로드
+    // BFF 프록시가 쿠키의 액세스 토큰을 붙여 준다. blob 으로 받아 다운로드.
     try {
-      const res = await fetch(`${API_URL}/api/admin/reports/${id}/download`, {
-        headers: { Authorization: `Bearer ${getToken()}` },
-      });
+      const res = await fetch(`/api/proxy/api/admin/reports/${id}/download`);
+      if (res.status === 401) {
+        window.location.href = "/login?expired=1";
+        return;
+      }
+      if (!res.ok) throw new Error();
       const text = await res.text();
       const blob = new Blob([text], { type: "text/csv;charset=utf-8" });
       const url = URL.createObjectURL(blob);
