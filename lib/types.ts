@@ -72,6 +72,18 @@ export type AdminReview = {
   createdAt?: string;
 };
 
+export type AuditLog = {
+  id: number;
+  actorId?: number;
+  action: string;
+  targetType?: string;
+  targetId?: number;
+  ip?: string;
+  metadataJson?: string;
+  reason?: string;
+  createdAt?: string;
+};
+
 export type DoctorVerification = "PENDING" | "VERIFIED" | "REJECTED" | "SUSPENDED";
 export type AdminDoctor = {
   id: number;
