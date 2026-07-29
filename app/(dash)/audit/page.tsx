@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import { Card, SkeletonRows, EmptyState, Badge, Button, PageHeader, ErrorBox } from "@/components/ui";
 import type { AuditLog, Page } from "@/lib/types";
@@ -37,33 +37,53 @@ export default function AuditPage() {
   const [q, setQ] = useState("");
   const [onlyReason, setOnlyReason] = useState(false);
   const [page, setPage] = useState(1);
+  const [meta, setMeta] = useState({ totalPages: 1, totalElements: 0 });
 
+  // 검색어 디바운스 → 서버 재조회(첫 페이지로).
+  const [debouncedQ, setDebouncedQ] = useState("");
   useEffect(() => {
-    // 서버가 최신순 페이지네이션(첫 100건). 표시용 정렬은 그대로 유지.
-    api<Page<AuditLog>>("/api/admin/audit-logs?size=100")
-      .then((p) => setLogs([...p.content].sort((a, b) => (b.createdAt ?? "").localeCompare(a.createdAt ?? ""))))
+    const t = setTimeout(() => {
+      setDebouncedQ(q.trim());
+      setPage(1);
+    }, 300);
+    return () => clearTimeout(t);
+  }, [q]);
+
+  const load = useCallback(() => {
+    setLogs(null);
+    setError(null);
+    const p = new URLSearchParams({ page: String(Math.max(0, page - 1)), size: String(PAGE_SIZE) });
+    if (onlyReason) p.set("reasonOnly", "true");
+    if (debouncedQ) p.set("q", debouncedQ);
+    api<Page<AuditLog>>(`/api/admin/audit-logs?${p.toString()}`)
+      .then((res) => {
+        setLogs(res.content);
+        setMeta({ totalPages: Math.max(1, res.totalPages), totalElements: res.totalElements });
+      })
       .catch((e) => setError(e.message));
-  }, []);
+  }, [page, onlyReason, debouncedQ]);
+  useEffect(() => {
+    load();
+  }, [load]);
 
-  const filtered = useMemo(() => {
-    const list = logs ?? [];
-    const kw = q.trim().toLowerCase();
-    return list.filter((l) => {
-      if (onlyReason && !l.reason) return false;
-      if (!kw) return true;
-      return [l.action, l.targetType, l.reason, l.actorId, l.targetId]
-        .filter((v) => v != null)
-        .some((v) => String(v).toLowerCase().includes(kw));
-    });
-  }, [logs, q, onlyReason]);
-
-  const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+  const pageItems = logs ?? [];
+  const totalPages = meta.totalPages;
   const pageClamped = Math.min(page, totalPages);
-  const pageItems = filtered.slice((pageClamped - 1) * PAGE_SIZE, pageClamped * PAGE_SIZE);
 
-  const exportCsv = () => {
+  // CSV 는 현재 필터에 맞는 데이터를 최대치(서버 상한 100)로 재조회해 내보낸다.
+  const exportCsv = async () => {
+    const p = new URLSearchParams({ page: "0", size: "100" });
+    if (onlyReason) p.set("reasonOnly", "true");
+    if (debouncedQ) p.set("q", debouncedQ);
+    let data: AuditLog[] = [];
+    try {
+      const res = await api<Page<AuditLog>>(`/api/admin/audit-logs?${p.toString()}`);
+      data = res.content;
+    } catch {
+      return;
+    }
     const header = ["id", "createdAt", "actorId", "action", "targetType", "targetId", "result", "reason", "ip"];
-    const rows = filtered.map((l) => [
+    const rows = data.map((l) => [
       l.id,
       l.createdAt ?? "",
       l.actorId ?? "",
@@ -94,7 +114,7 @@ export default function AuditPage() {
         title="감사 로그"
         subtitle="민감 조치의 수행 이력과 사유를 확인합니다"
         right={
-          <Button variant="secondary" size="sm" onClick={exportCsv} disabled={!filtered.length}>
+          <Button variant="secondary" size="sm" onClick={exportCsv} disabled={!pageItems.length}>
             CSV 내보내기
           </Button>
         }
@@ -116,10 +136,7 @@ export default function AuditPage() {
         <div className="ml-auto w-full sm:w-72">
           <input
             value={q}
-            onChange={(e) => {
-              setQ(e.target.value);
-              setPage(1);
-            }}
+            onChange={(e) => setQ(e.target.value)}
             placeholder="동작·대상·사유 검색"
             aria-label="감사 로그 검색"
             className="h-9 w-full rounded-full border border-line bg-surface px-4 text-[13px] text-content outline-none transition-colors focus:border-brand"
@@ -129,7 +146,7 @@ export default function AuditPage() {
 
       {!logs ? (
         <SkeletonRows />
-      ) : filtered.length === 0 ? (
+      ) : pageItems.length === 0 ? (
         <Card className="mt-4">
           <EmptyState
             title={q || onlyReason ? "조건에 맞는 로그가 없습니다" : "감사 로그가 없습니다"}
@@ -178,8 +195,8 @@ export default function AuditPage() {
           {totalPages > 1 ? (
             <div className="mt-4 flex items-center justify-between text-[13px] text-muted">
               <span>
-                {filtered.length}건 중 {(pageClamped - 1) * PAGE_SIZE + 1}–
-                {Math.min(pageClamped * PAGE_SIZE, filtered.length)}
+                총 {meta.totalElements}건 중 {(pageClamped - 1) * PAGE_SIZE + 1}–
+                {(pageClamped - 1) * PAGE_SIZE + pageItems.length}
               </span>
               <div className="flex gap-2">
                 <Button size="sm" variant="secondary" disabled={pageClamped <= 1} onClick={() => setPage((p) => p - 1)}>

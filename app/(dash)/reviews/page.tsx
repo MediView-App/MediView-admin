@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import { Card, SkeletonRows, EmptyState, Badge, Button, PageHeader, ErrorBox } from "@/components/ui";
 import { ReasonModal } from "@/components/Modal";
@@ -29,28 +29,37 @@ export default function ReviewsPage() {
   const [page, setPage] = useState(1);
   const [deleteTarget, setDeleteTarget] = useState<AdminReview | null>(null);
 
-  const load = () => {
+  const [meta, setMeta] = useState({ totalPages: 1, totalElements: 0 });
+  // 검색어 디바운스 → 서버 재조회(코멘트 검색). 작성자 이름은 서버 검색 제외.
+  const [debouncedQ, setDebouncedQ] = useState("");
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setDebouncedQ(q.trim());
+      setPage(1);
+    }, 300);
+    return () => clearTimeout(t);
+  }, [q]);
+
+  const load = useCallback(() => {
     setReviews(null);
     setError(null);
-    api<Page<AdminReview>>("/api/admin/reviews?size=100")
-      .then((p) => setReviews(p.content))
+    const p = new URLSearchParams({ page: String(Math.max(0, page - 1)), size: String(PAGE_SIZE) });
+    if (maxRating) p.set("maxRating", String(maxRating));
+    if (debouncedQ) p.set("q", debouncedQ);
+    api<Page<AdminReview>>(`/api/admin/reviews?${p.toString()}`)
+      .then((res) => {
+        setReviews(res.content);
+        setMeta({ totalPages: Math.max(1, res.totalPages), totalElements: res.totalElements });
+      })
       .catch((e) => setError(e.message));
-  };
-  useEffect(load, []);
+  }, [page, maxRating, debouncedQ]);
+  useEffect(() => {
+    load();
+  }, [load]);
 
-  const filtered = useMemo(() => {
-    const list = reviews ?? [];
-    const kw = q.trim().toLowerCase();
-    return list.filter((r) => {
-      if (maxRating && r.rating > maxRating) return false;
-      if (!kw) return true;
-      return [r.doctorName, r.patientName, r.comment].filter(Boolean).some((v) => String(v).toLowerCase().includes(kw));
-    });
-  }, [reviews, q, maxRating]);
-
-  const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+  const pageItems = reviews ?? [];
+  const totalPages = meta.totalPages;
   const pageClamped = Math.min(page, totalPages);
-  const pageItems = filtered.slice((pageClamped - 1) * PAGE_SIZE, pageClamped * PAGE_SIZE);
 
   const remove = async (r: AdminReview, reason: string) => {
     setBusy(r.id);
@@ -66,9 +75,18 @@ export default function ReviewsPage() {
     }
   };
 
-  const exportCsv = () => {
+  const exportCsv = async () => {
+    const p = new URLSearchParams({ page: "0", size: "100" });
+    if (maxRating) p.set("maxRating", String(maxRating));
+    if (debouncedQ) p.set("q", debouncedQ);
+    let data: AdminReview[] = [];
+    try {
+      data = (await api<Page<AdminReview>>(`/api/admin/reviews?${p.toString()}`)).content;
+    } catch {
+      return;
+    }
     const header = ["id", "rating", "doctor", "patient", "comment", "createdAt"];
-    const rows = filtered.map((r) => [r.id, r.rating, r.doctorName ?? "", r.patientName ?? "", r.comment ?? "", r.createdAt ?? ""]);
+    const rows = data.map((r) => [r.id, r.rating, r.doctorName ?? "", r.patientName ?? "", r.comment ?? "", r.createdAt ?? ""]);
     const csv = [header, ...rows]
       .map((row) => row.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(","))
       .join("\r\n");
@@ -89,7 +107,7 @@ export default function ReviewsPage() {
         title="리뷰 관리"
         subtitle="최근 진료 후기를 검토하고 부적절한 리뷰를 삭제합니다"
         right={
-          <Button variant="secondary" size="sm" onClick={exportCsv} disabled={!filtered.length}>
+          <Button variant="secondary" size="sm" onClick={exportCsv} disabled={!pageItems.length}>
             CSV 내보내기
           </Button>
         }
@@ -114,11 +132,8 @@ export default function ReviewsPage() {
         <div className="ml-auto w-full sm:w-64">
           <input
             value={q}
-            onChange={(e) => {
-              setQ(e.target.value);
-              setPage(1);
-            }}
-            placeholder="의료진·환자·내용 검색"
+            onChange={(e) => setQ(e.target.value)}
+            placeholder="리뷰 내용 검색"
             aria-label="리뷰 검색"
             className="h-9 w-full rounded-full border border-line bg-surface px-4 text-[13px] text-content outline-none transition-colors focus:border-brand"
           />
@@ -127,7 +142,7 @@ export default function ReviewsPage() {
 
       {!reviews ? (
         <SkeletonRows />
-      ) : filtered.length === 0 ? (
+      ) : pageItems.length === 0 ? (
         <Card className="mt-4">
           <EmptyState
             title={q || maxRating ? "조건에 맞는 리뷰가 없습니다" : "등록된 리뷰가 없습니다"}
@@ -163,8 +178,8 @@ export default function ReviewsPage() {
           {totalPages > 1 ? (
             <div className="mt-4 flex items-center justify-between text-[13px] text-muted">
               <span>
-                {filtered.length}건 중 {(pageClamped - 1) * PAGE_SIZE + 1}–
-                {Math.min(pageClamped * PAGE_SIZE, filtered.length)}
+                총 {meta.totalElements}건 중 {(pageClamped - 1) * PAGE_SIZE + 1}–
+                {(pageClamped - 1) * PAGE_SIZE + pageItems.length}
               </span>
               <div className="flex gap-2">
                 <Button size="sm" variant="secondary" disabled={pageClamped <= 1} onClick={() => setPage((p) => p - 1)}>

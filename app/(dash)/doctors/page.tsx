@@ -69,16 +69,31 @@ export default function DoctorsPage() {
     window.history.replaceState(null, "", qs ? `?${qs}` : window.location.pathname);
   }, [status, q, page]);
 
+  const [meta, setMeta] = useState({ totalPages: 1, totalElements: 0 });
+  // 검색어 디바운스 → 서버 재조회.
+  const [debouncedQ, setDebouncedQ] = useState("");
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setDebouncedQ(q.trim());
+      setPage(1);
+    }, 300);
+    return () => clearTimeout(t);
+  }, [q]);
+
   const load = useCallback(() => {
     setDocs(null);
     setError(null);
-    // 서버 페이지네이션 대응(첫 페이지 최대 100건). 이름·기관 검색은 클라이언트에서 즉시 필터.
-    const params = new URLSearchParams({ size: "100" });
+    // 서버 페이지네이션 + 검색(이메일·전문과·기관명). 이름은 별도 테이블이라 서버 검색 제외.
+    const params = new URLSearchParams({ page: String(Math.max(0, page - 1)), size: String(PAGE_SIZE) });
     if (status !== "ALL") params.set("status", status);
+    if (debouncedQ) params.set("q", debouncedQ);
     api<Page<AdminDoctor>>(`/api/admin/organizations/doctors?${params.toString()}`)
-      .then((p) => setDocs(p.content))
+      .then((res) => {
+        setDocs(res.content);
+        setMeta({ totalPages: Math.max(1, res.totalPages), totalElements: res.totalElements });
+      })
       .catch((e) => setError(e.message));
-  }, [status]);
+  }, [status, debouncedQ, page]);
   useEffect(() => {
     load();
   }, [load]);
@@ -92,27 +107,14 @@ export default function DoctorsPage() {
     return r;
   };
 
-  // 검색(이름·이메일·기관·전문과) → 위험도 우선 정렬(대기 큐) → 페이지네이션.
-  const filtered = useMemo(() => {
+  // 검증 대기 화면은 현재 페이지 내에서 위험도 높은 건을 먼저 노출한다(대기 큐).
+  const pageItems = useMemo(() => {
     const list = docs ?? [];
-    const kw = q.trim().toLowerCase();
-    const searched = kw
-      ? list.filter((d) =>
-          [d.name, d.email, d.organizationName, d.specialty]
-            .filter(Boolean)
-            .some((v) => String(v).toLowerCase().includes(kw)),
-        )
-      : list;
-    // 검증 대기 화면은 일괄 처리 대신 위험도 높은 건을 먼저 노출한다.
-    if (status === "PENDING") {
-      return [...searched].sort((a, b) => riskOf(b) - riskOf(a));
-    }
-    return searched;
-  }, [docs, q, status]);
+    return status === "PENDING" ? [...list].sort((a, b) => riskOf(b) - riskOf(a)) : list;
+  }, [docs, status]);
 
-  const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+  const totalPages = meta.totalPages;
   const pageClamped = Math.min(page, totalPages);
-  const pageItems = filtered.slice((pageClamped - 1) * PAGE_SIZE, pageClamped * PAGE_SIZE);
 
   const runVerify = async (d: AdminDoctor) => {
     setBusy(d.id);
@@ -149,9 +151,18 @@ export default function DoctorsPage() {
     }
   };
 
-  const exportCsv = () => {
+  const exportCsv = async () => {
+    const p = new URLSearchParams({ page: "0", size: "100" });
+    if (status !== "ALL") p.set("status", status);
+    if (debouncedQ) p.set("q", debouncedQ);
+    let data: AdminDoctor[] = [];
+    try {
+      data = (await api<Page<AdminDoctor>>(`/api/admin/organizations/doctors?${p.toString()}`)).content;
+    } catch {
+      return;
+    }
     const header = ["id", "name", "email", "specialty", "organization", "orgStatus", "verification"];
-    const rows = filtered.map((d) => [
+    const rows = data.map((d) => [
       d.id,
       d.name ?? "",
       d.email,
@@ -180,7 +191,7 @@ export default function DoctorsPage() {
         title="의료진 검증"
         subtitle="면허 검증을 검토하고 승인/반려합니다"
         right={
-          <Button variant="secondary" size="sm" onClick={exportCsv} disabled={!filtered.length}>
+          <Button variant="secondary" size="sm" onClick={exportCsv} disabled={!pageItems.length}>
             CSV 내보내기
           </Button>
         }
@@ -207,11 +218,8 @@ export default function DoctorsPage() {
         <div className="ml-auto w-full sm:w-64">
           <input
             value={q}
-            onChange={(e) => {
-              setQ(e.target.value);
-              setPage(1);
-            }}
-            placeholder="이름·이메일·기관 검색"
+            onChange={(e) => setQ(e.target.value)}
+            placeholder="이메일·전문과·기관 검색"
             aria-label="의료진 검색"
             className="h-9 w-full rounded-full border border-line bg-surface px-4 text-[13px] text-content outline-none transition-colors focus:border-brand"
           />
@@ -220,7 +228,7 @@ export default function DoctorsPage() {
 
       {!docs ? (
         <SkeletonRows />
-      ) : filtered.length === 0 ? (
+      ) : pageItems.length === 0 ? (
         <Card className="mt-4">
           <EmptyState
             title={q ? "검색 결과가 없습니다" : "해당 상태의 의료진이 없습니다"}
@@ -282,8 +290,8 @@ export default function DoctorsPage() {
           {totalPages > 1 ? (
             <div className="mt-4 flex items-center justify-between text-[13px] text-muted">
               <span>
-                {filtered.length}건 중 {(pageClamped - 1) * PAGE_SIZE + 1}–
-                {Math.min(pageClamped * PAGE_SIZE, filtered.length)}
+                총 {meta.totalElements}건 중 {(pageClamped - 1) * PAGE_SIZE + 1}–
+                {(pageClamped - 1) * PAGE_SIZE + pageItems.length}
               </span>
               <div className="flex gap-2">
                 <Button size="sm" variant="secondary" disabled={pageClamped <= 1} onClick={() => setPage((p) => p - 1)}>

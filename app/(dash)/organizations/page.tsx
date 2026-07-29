@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import { Card, SkeletonRows, EmptyState, Badge, Button, PageHeader, ErrorBox } from "@/components/ui";
 import { ReasonModal } from "@/components/Modal";
@@ -22,6 +22,7 @@ const statusLabel: Record<OrgStatus, string> = {
 
 const REJECT_REASONS = ["사업자 정보 불일치", "서류 미비", "중복 신청", "자격 요건 미달"];
 const SUSPEND_REASONS = ["약관 위반 신고", "휴·폐업 확인", "환자 안전 우려", "결제/정산 문제"];
+const PAGE_SIZE = 15;
 
 type Pending = { org: Organization; action: "reject" | "suspend" };
 
@@ -31,23 +32,38 @@ export default function OrganizationsPage() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<number | null>(null);
   const [q, setQ] = useState("");
+  const [page, setPage] = useState(1);
+  const [meta, setMeta] = useState({ totalPages: 1, totalElements: 0 });
   const [pending, setPending] = useState<Pending | null>(null);
 
-  const load = () => {
-    api<Page<Organization>>("/api/admin/organizations?size=100")
-      .then((p) => setOrgs(p.content))
-      .catch((e) => setError(e.message));
-  };
-  useEffect(load, []);
+  // 검색어 디바운스 → 서버 재조회(첫 페이지로).
+  const [debouncedQ, setDebouncedQ] = useState("");
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setDebouncedQ(q.trim());
+      setPage(1);
+    }, 300);
+    return () => clearTimeout(t);
+  }, [q]);
 
-  const filtered = useMemo(() => {
-    const list = orgs ?? [];
-    const kw = q.trim().toLowerCase();
-    if (!kw) return list;
-    return list.filter((o) =>
-      [o.name, o.bizNo, o.phone, o.address].filter(Boolean).some((v) => String(v).toLowerCase().includes(kw)),
-    );
-  }, [orgs, q]);
+  const load = useCallback(() => {
+    setError(null);
+    const p = new URLSearchParams({ page: String(Math.max(0, page - 1)), size: String(PAGE_SIZE) });
+    if (debouncedQ) p.set("q", debouncedQ);
+    api<Page<Organization>>(`/api/admin/organizations?${p.toString()}`)
+      .then((res) => {
+        setOrgs(res.content);
+        setMeta({ totalPages: Math.max(1, res.totalPages), totalElements: res.totalElements });
+      })
+      .catch((e) => setError(e.message));
+  }, [page, debouncedQ]);
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const list = orgs ?? [];
+  const totalPages = meta.totalPages;
+  const pageClamped = Math.min(page, totalPages);
 
   const apply = (updated: Organization) =>
     setOrgs((prev) => prev?.map((o) => (o.id === updated.id ? updated : o)) ?? null);
@@ -90,9 +106,17 @@ export default function OrganizationsPage() {
     }
   };
 
-  const exportCsv = () => {
+  const exportCsv = async () => {
+    const p = new URLSearchParams({ page: "0", size: "100" });
+    if (debouncedQ) p.set("q", debouncedQ);
+    let data: Organization[] = [];
+    try {
+      data = (await api<Page<Organization>>(`/api/admin/organizations?${p.toString()}`)).content;
+    } catch {
+      return;
+    }
     const header = ["id", "name", "type", "bizNo", "phone", "status"];
-    const rows = filtered.map((o) => [o.id, o.name, o.type, o.bizNo, o.phone ?? "", o.status]);
+    const rows = data.map((o) => [o.id, o.name, o.type, o.bizNo, o.phone ?? "", o.status]);
     const csv = [header, ...rows]
       .map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(","))
       .join("\r\n");
@@ -113,7 +137,7 @@ export default function OrganizationsPage() {
         title="기관 승인"
         subtitle="의료기관 등록을 검토하고 승인/반려합니다"
         right={
-          <Button variant="secondary" size="sm" onClick={exportCsv} disabled={!filtered.length}>
+          <Button variant="secondary" size="sm" onClick={exportCsv} disabled={!list.length}>
             CSV 내보내기
           </Button>
         }
@@ -133,7 +157,7 @@ export default function OrganizationsPage() {
 
       {!orgs ? (
         <SkeletonRows />
-      ) : filtered.length === 0 ? (
+      ) : list.length === 0 ? (
         <Card className="mt-4">
           <EmptyState
             title={q ? "검색 결과가 없습니다" : "등록된 기관이 없습니다"}
@@ -141,9 +165,10 @@ export default function OrganizationsPage() {
           />
         </Card>
       ) : (
+        <>
         <Card className="mt-4 overflow-hidden">
           <div className="divide-y divide-line">
-            {filtered.map((o) => (
+            {list.map((o) => (
               <div key={o.id} className="flex flex-wrap items-center gap-4 px-5 py-4">
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2">
@@ -186,6 +211,27 @@ export default function OrganizationsPage() {
             ))}
           </div>
         </Card>
+
+        {totalPages > 1 ? (
+          <div className="mt-4 flex items-center justify-between text-[13px] text-muted">
+            <span>
+              총 {meta.totalElements}곳 중 {(pageClamped - 1) * PAGE_SIZE + 1}–
+              {(pageClamped - 1) * PAGE_SIZE + list.length}
+            </span>
+            <div className="flex gap-2">
+              <Button size="sm" variant="secondary" disabled={pageClamped <= 1} onClick={() => setPage((p) => p - 1)}>
+                이전
+              </Button>
+              <span className="grid place-items-center px-2 font-semibold text-content">
+                {pageClamped}/{totalPages}
+              </span>
+              <Button size="sm" variant="secondary" disabled={pageClamped >= totalPages} onClick={() => setPage((p) => p + 1)}>
+                다음
+              </Button>
+            </div>
+          </div>
+        ) : null}
+        </>
       )}
 
       {/* 반려/정지 사유 필수 */}
