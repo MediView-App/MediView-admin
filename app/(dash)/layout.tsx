@@ -1,9 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { getToken, clearTokens } from "@/lib/api";
 
 const nav = [
   { href: "/", label: "대시보드", icon: "grid" },
@@ -33,18 +32,18 @@ function Icon({ name }: { name: string }) {
 export default function DashLayout({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const pathname = usePathname();
-  const [ready, setReady] = useState(false);
+  const [loggingOut, setLoggingOut] = useState(false);
 
-  useEffect(() => {
-    if (!getToken()) router.replace("/login");
-    else setReady(true);
-  }, [router]);
-
-  if (!ready) return <div className="min-h-screen bg-canvas" />;
-
-  const logout = () => {
-    clearTokens();
+  // 인증 게이트는 미들웨어(서버)가 담당한다. 세션 없이 이 레이아웃이 렌더될 일이 없다.
+  const logout = async () => {
+    setLoggingOut(true);
+    try {
+      await fetch("/api/auth/logout", { method: "POST" });
+    } catch {
+      // 무시 — 어차피 로그인으로 보낸다.
+    }
     router.replace("/login");
+    router.refresh();
   };
 
   return (
@@ -86,7 +85,8 @@ export default function DashLayout({ children }: { children: React.ReactNode }) 
 
         <button
           onClick={logout}
-          className="mt-2 flex items-center gap-3 rounded-lg px-3 py-2.5 text-[14px] font-medium text-muted transition-colors hover:bg-surface-2 hover:text-content"
+          disabled={loggingOut}
+          className="mt-2 flex items-center gap-3 rounded-lg px-3 py-2.5 text-[14px] font-medium text-muted transition-colors hover:bg-surface-2 hover:text-content disabled:opacity-50"
         >
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
             <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9" />

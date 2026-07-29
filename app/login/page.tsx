@@ -1,10 +1,8 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { api, setTokens, clearTokens } from "@/lib/api";
 import { Button, Field } from "@/components/ui";
-import type { LoginResponse } from "@/lib/types";
 
 export default function LoginPage() {
   const router = useRouter();
@@ -12,23 +10,34 @@ export default function LoginPage() {
   const [pw, setPw] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  // 세션 만료로 튕겨 온 경우 사유를 안내한다. (useSearchParams 의 CSR bail-out 회피)
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("expired") === "1") {
+      setNotice("세션이 만료되었습니다. 다시 로그인해 주세요.");
+    }
+  }, []);
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setNotice(null);
     setLoading(true);
     try {
-      const res = await api<LoginResponse>("/api/auth/login", {
+      const res = await fetch("/api/auth/login", {
         method: "POST",
-        auth: false,
-        body: { email: email.trim(), password: pw },
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: email.trim(), password: pw }),
       });
-      if (res.role !== "ADMIN") {
-        clearTokens();
-        throw new Error("관리자 계정만 접근할 수 있습니다.");
+      const data = (await res.json().catch(() => null)) as { message?: string } | null;
+      if (!res.ok) {
+        throw new Error(data?.message || "로그인에 실패했습니다.");
       }
-      setTokens(res.token, res.refreshToken);
+      // 쿠키가 심어졌으므로 미들웨어가 대시보드 접근을 허용한다.
       router.replace("/");
+      router.refresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : "로그인에 실패했습니다.");
     } finally {
@@ -54,6 +63,15 @@ export default function LoginPage() {
 
         <h1 className="text-[24px] font-bold text-content">관리자 로그인</h1>
         <p className="mt-1 text-[14px] text-muted">콘솔에 접근하려면 로그인하세요.</p>
+
+        {notice ? (
+          <div
+            role="status"
+            className="mt-5 rounded-lg border border-warning/40 bg-warning/10 px-3.5 py-2.5 text-[13px] text-content"
+          >
+            {notice}
+          </div>
+        ) : null}
 
         <form onSubmit={submit} className="mt-7 space-y-4">
           <Field
