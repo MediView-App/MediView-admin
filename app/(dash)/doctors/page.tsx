@@ -81,17 +81,32 @@ export default function DoctorsPage() {
     load();
   }, [load]);
 
-  // 검색(이름·이메일·기관·전문과) → 페이지네이션.
+  // 위험도 점수 — 검토 우선순위를 정하는 근거(높을수록 먼저 봐야 함).
+  const riskOf = (d: AdminDoctor): number => {
+    let r = 0;
+    if (d.organizationStatus !== "APPROVED") r += 2; // 미승인 기관 소속
+    if (!d.name) r += 1; // 이름 미등록(신원 불명확)
+    if (!d.specialty) r += 1; // 전문과 미등록(정보 불충분)
+    return r;
+  };
+
+  // 검색(이름·이메일·기관·전문과) → 위험도 우선 정렬(대기 큐) → 페이지네이션.
   const filtered = useMemo(() => {
     const list = docs ?? [];
     const kw = q.trim().toLowerCase();
-    if (!kw) return list;
-    return list.filter((d) =>
-      [d.name, d.email, d.organizationName, d.specialty]
-        .filter(Boolean)
-        .some((v) => String(v).toLowerCase().includes(kw)),
-    );
-  }, [docs, q]);
+    const searched = kw
+      ? list.filter((d) =>
+          [d.name, d.email, d.organizationName, d.specialty]
+            .filter(Boolean)
+            .some((v) => String(v).toLowerCase().includes(kw)),
+        )
+      : list;
+    // 검증 대기 화면은 일괄 처리 대신 위험도 높은 건을 먼저 노출한다.
+    if (status === "PENDING") {
+      return [...searched].sort((a, b) => riskOf(b) - riskOf(a));
+    }
+    return searched;
+  }, [docs, q, status]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const pageClamped = Math.min(page, totalPages);
@@ -228,6 +243,7 @@ export default function DoctorsPage() {
                       <div className="flex items-center gap-2">
                         <span className="font-semibold text-content">{d.name ?? "이름 미등록"}</span>
                         <Badge tone={vTone[d.verificationStatus]}>{vLabel[d.verificationStatus]}</Badge>
+                        {status === "PENDING" && riskOf(d) >= 3 ? <Badge tone="danger">우선 검토</Badge> : null}
                         {d.organizationStatus !== "APPROVED" ? <Badge tone="neutral">기관 미승인</Badge> : null}
                       </div>
                       <div className="mt-0.5 truncate text-[13px] text-muted">
